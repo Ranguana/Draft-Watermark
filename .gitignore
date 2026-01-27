@@ -31,3 +31,6 @@ Thumbs.db
 # Project specific
 *.pkg
 *.dmg
+pkg_payload/
+*.pkg
+*.dmg
