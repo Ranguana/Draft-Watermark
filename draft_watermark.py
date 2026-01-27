@@ -130,23 +130,46 @@ def save_config(input_folder, output_folder):
 
 
 def setup_folders():
-    """First-run setup: create default folders"""
-    input_folder = DEFAULT_INPUT
-    output_folder = DEFAULT_OUTPUT
+    """First-run setup: ask user to choose folders"""
+    show_info(
+        "Welcome to Draft Watermark!",
+        "Let's set up your folders.\n\n"
+        "You'll choose:\n"
+        "1. INPUT folder - where you drop Word docs\n"
+        "2. OUTPUT folder - where PDFs will appear\n\n"
+        "Click OK to continue."
+    )
 
+    # Ask for input folder
+    input_folder = choose_folder(
+        "Choose INPUT folder (where you'll drop Word docs)",
+        initial_dir=str(Path.home() / "Desktop")
+    )
+    if not input_folder:
+        # User cancelled - use default
+        input_folder = DEFAULT_INPUT
+
+    # Ask for output folder
+    output_folder = choose_folder(
+        "Choose OUTPUT folder (where PDFs will be saved)",
+        initial_dir=str(input_folder.parent)
+    )
+    if not output_folder:
+        # User cancelled - use default
+        output_folder = DEFAULT_OUTPUT
+
+    # Create folders if they don't exist
     input_folder.mkdir(parents=True, exist_ok=True)
     output_folder.mkdir(parents=True, exist_ok=True)
 
     save_config(input_folder, output_folder)
 
     show_info(
-        "Welcome to Draft Watermark!",
-        f"Folders created on your Desktop:\n\n"
-        f"• Draft Watermark Input\n"
-        f"  (Drop Word docs here)\n\n"
-        f"• Draft Watermark Output\n"
-        f"  (PDFs appear here)\n\n"
-        f"The app will watch for new files and convert them automatically."
+        "Setup Complete!",
+        f"Your folders:\n\n"
+        f"INPUT:\n{input_folder}\n\n"
+        f"OUTPUT:\n{output_folder}\n\n"
+        f"Drop Word docs in the input folder and they'll be converted automatically."
     )
 
     return input_folder, output_folder
