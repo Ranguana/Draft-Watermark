@@ -79,31 +79,110 @@ def show_notification(title, message):
     # Linux: could use notify-send if available
 
 
-def get_root():
-    """Get or create the root Tk window"""
-    if not hasattr(get_root, '_root') or not get_root._root.winfo_exists():
-        get_root._root = tk.Tk()
-        get_root._root.withdraw()
-    return get_root._root
-
-
 def show_error(title, message):
     """Show error dialog"""
-    root = get_root()
-    messagebox.showerror(title, message, parent=root)
+    if SYSTEM == "Darwin":
+        subprocess.run([
+            'osascript', '-e',
+            f'display alert "{title}" message "{message}" as critical'
+        ], capture_output=True)
+    else:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showerror(title, message)
+        root.quit()
+        root.destroy()
 
 
 def show_info(title, message):
     """Show info dialog"""
-    root = get_root()
-    messagebox.showinfo(title, message, parent=root)
+    if SYSTEM == "Darwin":
+        subprocess.run([
+            'osascript', '-e',
+            f'display alert "{title}" message "{message}"'
+        ], capture_output=True)
+    else:
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showinfo(title, message)
+        root.quit()
+        root.destroy()
+
+
+def ask_text(prompt, default=""):
+    """Ask user for text input"""
+    if SYSTEM == "Darwin":
+        script = f'''
+        set userInput to display dialog "{prompt}" default answer "{default}" buttons {{"Cancel", "OK"}} default button "OK"
+        return text returned of userInput
+        '''
+        result = subprocess.run(['osascript', '-e', script], capture_output=True, text=True)
+        return result.stdout.strip() if result.returncode == 0 else None
+    else:
+        root = tk.Tk()
+        root.withdraw()
+        from tkinter import simpledialog
+        answer = simpledialog.askstring("Input", prompt, initialvalue=default)
+        root.quit()
+        root.destroy()
+        return answer
 
 
 def choose_folder(title, initial_dir=None):
     """Show folder picker dialog"""
-    root = get_root()
-    folder = filedialog.askdirectory(title=title, initialdir=initial_dir, parent=root)
-    return Path(folder) if folder else None
+    if SYSTEM == "Darwin":
+        script = f'''
+        set defaultPath to POSIX file "{initial_dir or Path.home()}" as alias
+        try
+            set chosenFolder to choose folder with prompt "{title}" default location defaultPath
+            return POSIX path of chosenFolder
+        on error
+            return ""
+        end try
+        '''
+        result = subprocess.run(['osascript', '-e', script], capture_output=True, text=True)
+        folder = result.stdout.strip()
+        if folder:
+            return Path(folder)
+        return None
+    else:
+        root = tk.Tk()
+        root.withdraw()
+        folder = filedialog.askdirectory(title=title, initialdir=initial_dir)
+        root.quit()
+        root.destroy()
+        if folder and folder.strip():
+            return Path(folder)
+        return None
+
+
+def choose_location_and_name(purpose, default_name):
+    """Ask user to pick location and name for a new folder"""
+    if SYSTEM == "Darwin":
+        # First ask where to put the folder
+        script = f'''
+        set defaultPath to POSIX file "{Path.home() / "Desktop"}" as alias
+        try
+            set chosenFolder to choose folder with prompt "Where do you want the {purpose} folder?" default location defaultPath
+            return POSIX path of chosenFolder
+        on error
+            return ""
+        end try
+        '''
+        result = subprocess.run(['osascript', '-e', script], capture_output=True, text=True)
+        parent = result.stdout.strip()
+        if not parent:
+            return None
+
+        # Then ask for folder name
+        name = ask_text(f"Name for your {purpose} folder:", default_name)
+        if not name:
+            return None
+
+        return Path(parent) / name
+    else:
+        # For Windows/Linux, just use folder picker
+        return choose_folder(f"Choose {purpose} folder")
 
 
 def load_config():
@@ -132,38 +211,25 @@ def save_config(input_folder, output_folder):
 
 
 def setup_folders():
-    """First-run setup: ask user to choose folders"""
-    # Create default folders first
-    DEFAULT_INPUT.mkdir(parents=True, exist_ok=True)
-    DEFAULT_OUTPUT.mkdir(parents=True, exist_ok=True)
-
+    """First-run setup: ask user to choose where to put folders"""
     show_info(
         "Welcome to Draft Watermark!",
-        f"Default folders created on Desktop:\n\n"
-        f"• Draft Watermark Input\n"
-        f"• Draft Watermark Output\n\n"
-        f"Click OK to use these, or you can choose different folders."
+        "Choose where to create your folders.\n\nTwo folders will be created:\n• Watermark Input\n• Watermark Output"
     )
 
-    # Ask for input folder
-    input_folder = choose_folder(
-        "Choose INPUT folder (or Cancel to use default)",
-        initial_dir=str(DEFAULT_INPUT)
+    # Ask where to put the folders
+    location = choose_folder(
+        "Choose where to create Watermark Input and Watermark Output folders",
+        initial_dir=str(Path.home() / "Desktop")
     )
-    if not input_folder or input_folder == Path.home() / "Desktop":
-        # User cancelled or selected Desktop - use default
-        input_folder = DEFAULT_INPUT
+    if not location:
+        show_error("Setup Cancelled", "No location selected. Please run the app again.")
+        sys.exit(0)
 
-    # Ask for output folder
-    output_folder = choose_folder(
-        "Choose OUTPUT folder (or Cancel to use default)",
-        initial_dir=str(DEFAULT_OUTPUT)
-    )
-    if not output_folder or output_folder == Path.home() / "Desktop":
-        # User cancelled or selected Desktop - use default
-        output_folder = DEFAULT_OUTPUT
+    # Create folders with fixed names
+    input_folder = location / "Watermark Input"
+    output_folder = location / "Watermark Output"
 
-    # Create folders if they don't exist
     input_folder.mkdir(parents=True, exist_ok=True)
     output_folder.mkdir(parents=True, exist_ok=True)
 
@@ -171,10 +237,7 @@ def setup_folders():
 
     show_info(
         "Setup Complete!",
-        f"Your folders:\n\n"
-        f"INPUT:\n{input_folder}\n\n"
-        f"OUTPUT:\n{output_folder}\n\n"
-        f"Drop Word docs in the input folder and they'll be converted automatically."
+        f"Created in {location.name}:\n• Watermark Input\n• Watermark Output\n\nDrop Word docs in Watermark Input."
     )
 
     return input_folder, output_folder
