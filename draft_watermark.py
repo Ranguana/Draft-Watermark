@@ -131,31 +131,34 @@ def save_config(input_folder, output_folder):
 
 def setup_folders():
     """First-run setup: ask user to choose folders"""
+    # Create default folders first
+    DEFAULT_INPUT.mkdir(parents=True, exist_ok=True)
+    DEFAULT_OUTPUT.mkdir(parents=True, exist_ok=True)
+
     show_info(
         "Welcome to Draft Watermark!",
-        "Let's set up your folders.\n\n"
-        "You'll choose:\n"
-        "1. INPUT folder - where you drop Word docs\n"
-        "2. OUTPUT folder - where PDFs will appear\n\n"
-        "Click OK to continue."
+        f"Default folders created on Desktop:\n\n"
+        f"• Draft Watermark Input\n"
+        f"• Draft Watermark Output\n\n"
+        f"Click OK to use these, or you can choose different folders."
     )
 
     # Ask for input folder
     input_folder = choose_folder(
-        "Choose INPUT folder (where you'll drop Word docs)",
-        initial_dir=str(Path.home() / "Desktop")
+        "Choose INPUT folder (or Cancel to use default)",
+        initial_dir=str(DEFAULT_INPUT)
     )
-    if not input_folder:
-        # User cancelled - use default
+    if not input_folder or input_folder == Path.home() / "Desktop":
+        # User cancelled or selected Desktop - use default
         input_folder = DEFAULT_INPUT
 
     # Ask for output folder
     output_folder = choose_folder(
-        "Choose OUTPUT folder (where PDFs will be saved)",
-        initial_dir=str(input_folder.parent)
+        "Choose OUTPUT folder (or Cancel to use default)",
+        initial_dir=str(DEFAULT_OUTPUT)
     )
-    if not output_folder:
-        # User cancelled - use default
+    if not output_folder or output_folder == Path.home() / "Desktop":
+        # User cancelled or selected Desktop - use default
         output_folder = DEFAULT_OUTPUT
 
     # Create folders if they don't exist
