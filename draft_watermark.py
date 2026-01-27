@@ -79,28 +79,30 @@ def show_notification(title, message):
     # Linux: could use notify-send if available
 
 
+def get_root():
+    """Get or create the root Tk window"""
+    if not hasattr(get_root, '_root') or not get_root._root.winfo_exists():
+        get_root._root = tk.Tk()
+        get_root._root.withdraw()
+    return get_root._root
+
+
 def show_error(title, message):
     """Show error dialog"""
-    root = tk.Tk()
-    root.withdraw()
-    messagebox.showerror(title, message)
-    root.destroy()
+    root = get_root()
+    messagebox.showerror(title, message, parent=root)
 
 
 def show_info(title, message):
     """Show info dialog"""
-    root = tk.Tk()
-    root.withdraw()
-    messagebox.showinfo(title, message)
-    root.destroy()
+    root = get_root()
+    messagebox.showinfo(title, message, parent=root)
 
 
 def choose_folder(title, initial_dir=None):
     """Show folder picker dialog"""
-    root = tk.Tk()
-    root.withdraw()
-    folder = filedialog.askdirectory(title=title, initialdir=initial_dir)
-    root.destroy()
+    root = get_root()
+    folder = filedialog.askdirectory(title=title, initialdir=initial_dir, parent=root)
     return Path(folder) if folder else None
 
 
@@ -374,16 +376,10 @@ def process_existing_documents(input_folder, output_folder):
 
 
 def run_watcher(input_folder, output_folder):
-    """Run the folder watcher"""
-    print(f"Watching: {input_folder}")
-    print(f"Output to: {output_folder}")
-    print("Drop Word documents into the input folder to convert them.")
-    print("Press Ctrl+C to stop.\n")
+    """Run the folder watcher silently in background"""
 
     # Process any existing documents first
     count = process_existing_documents(input_folder, output_folder)
-    if count > 0:
-        print(f"Processed {count} existing document(s).\n")
 
     # Set up folder watcher
     event_handler = DocumentHandler(input_folder, output_folder)
@@ -391,12 +387,14 @@ def run_watcher(input_folder, output_folder):
     observer.schedule(event_handler, str(input_folder), recursive=False)
     observer.start()
 
+    show_notification("Draft Watermark", "Running in background. Drop Word docs in input folder.")
+
+    # Run silently
     try:
         while True:
             time.sleep(1)
     except KeyboardInterrupt:
         observer.stop()
-        print("\nStopped watching.")
 
     observer.join()
 
