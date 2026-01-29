@@ -386,7 +386,9 @@ class DocumentHandler(FileSystemEventHandler):
     def __init__(self, input_folder, output_folder):
         self.input_folder = input_folder
         self.output_folder = output_folder
-        self.processing = set()  # Track files being processed
+        self.queue = []
+        self.processing = False
+        self.lock = threading.Lock()
 
     def on_created(self, event):
         if event.is_directory:
@@ -402,29 +404,40 @@ class DocumentHandler(FileSystemEventHandler):
         if path.name.startswith('~$'):
             return
 
-        # Skip if already processing
-        if str(path) in self.processing:
-            return
+        # Add to queue
+        with self.lock:
+            if str(path) not in [str(p) for p in self.queue]:
+                self.queue.append(path)
 
-        self.processing.add(str(path))
+        # Start processing if not already running
+        self._start_processing()
 
-        # Wait a moment for file to finish copying
-        time.sleep(1)
+    def _start_processing(self):
+        with self.lock:
+            if self.processing:
+                return
+            self.processing = True
 
-        # Process in background thread
-        thread = threading.Thread(
-            target=self._process,
-            args=(path,)
-        )
+        # Process queue in background thread
+        thread = threading.Thread(target=self._process_queue)
         thread.daemon = True
         thread.start()
 
-    def _process(self, path):
-        try:
+    def _process_queue(self):
+        while True:
+            # Get next file from queue
+            with self.lock:
+                if not self.queue:
+                    self.processing = False
+                    return
+                path = self.queue.pop(0)
+
+            # Wait for file to finish copying
+            time.sleep(1)
+
+            # Process the file
             if path.exists():
                 process_document(path, self.input_folder, self.output_folder)
-        finally:
-            self.processing.discard(str(path))
 
 
 def process_existing_documents(input_folder, output_folder):
