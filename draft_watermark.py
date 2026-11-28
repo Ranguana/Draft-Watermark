@@ -9,11 +9,25 @@ import os
 import sys
 import json
 import time
+import logging
+import argparse
 import platform
 import subprocess
 import threading
 from pathlib import Path
 from io import BytesIO
+
+# Logging setup — writes to ~/Library/Logs/DraftWatermark.log
+_LOG_PATH = Path.home() / "Library" / "Logs" / "DraftWatermark.log"
+try:
+    _LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+except Exception:
+    pass
+logging.basicConfig(
+    filename=str(_LOG_PATH),
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+)
 
 # Third-party imports
 from PyPDF2 import PdfReader, PdfWriter
@@ -287,10 +301,10 @@ def convert_to_pdf(input_path, output_dir):
         return None
 
     except subprocess.TimeoutExpired:
-        print(f"Timeout converting {input_path.name}")
+        logging.error(f"Timeout converting {input_path.name}")
         return None
     except Exception as e:
-        print(f"Error converting {input_path.name}: {e}")
+        logging.exception(f"Error converting {input_path.name}: {e}")
         return None
 
 
@@ -335,19 +349,19 @@ def add_watermark(input_pdf, output_pdf):
 
         return True
     except Exception as e:
-        print(f"Error adding watermark: {e}")
+        logging.exception(f"Error adding watermark: {e}")
         return False
 
 
 def process_document(doc_path, input_folder, output_folder):
     """Process a single document: convert to PDF and add watermark"""
-    print(f"Processing: {doc_path.name}")
+    logging.info(f"Processing: {doc_path.name}")
 
     # Convert to PDF (temporary, in input folder)
     temp_pdf = convert_to_pdf(doc_path, input_folder)
 
     if not temp_pdf:
-        print(f"Failed to convert: {doc_path.name}")
+        logging.error(f"Failed to convert: {doc_path.name}")
         return False
 
     # Add watermark and save to output folder
@@ -370,10 +384,10 @@ def process_document(doc_path, input_folder, output_folder):
             else:
                 doc_path.unlink()  # Linux: just delete
         except Exception as e:
-            print(f"Could not move to trash: {e}")
+            logging.exception(f"Could not move to trash: {e}")
             doc_path.unlink(missing_ok=True)
 
-        print(f"Created: {final_pdf.name}")
+        logging.info(f"Created: {final_pdf.name}")
         show_notification("Draft Watermark", f"Converted: {doc_path.name}")
         return True
 
@@ -387,27 +401,42 @@ class DocumentHandler(FileSystemEventHandler):
         self.input_folder = input_folder
         self.output_folder = output_folder
         self.queue = []
+        self.in_flight = set()  # paths currently queued or being processed
         self.processing = False
         self.lock = threading.Lock()
 
     def on_created(self, event):
         if event.is_directory:
             return
+        self._enqueue(event.src_path)
 
-        path = Path(event.src_path)
+    def on_moved(self, event):
+        if event.is_directory:
+            return
+        self._enqueue(event.dest_path)
 
-        # Check if it's a Word document
+    def _enqueue(self, raw_path):
+        path = Path(raw_path)
+
+        # Check if it's a Word document (case-insensitive)
         if path.suffix.lower() not in ['.doc', '.docx']:
             return
 
-        # Skip temp files
+        # Skip Word lock files
         if path.name.startswith('~$'):
             return
 
-        # Add to queue
+        # Skip dotfiles like .DS_Store
+        if path.name.startswith('.'):
+            return
+
+        # Add to queue (dedupe against queue + in-flight set)
         with self.lock:
-            if str(path) not in [str(p) for p in self.queue]:
-                self.queue.append(path)
+            if str(path) in self.in_flight:
+                return
+            self.in_flight.add(str(path))
+            self.queue.append(path)
+            logging.info(f"Enqueued: {path.name}")
 
         # Start processing if not already running
         self._start_processing()
@@ -436,8 +465,14 @@ class DocumentHandler(FileSystemEventHandler):
             time.sleep(1)
 
             # Process the file
-            if path.exists():
-                process_document(path, self.input_folder, self.output_folder)
+            try:
+                if path.exists():
+                    process_document(path, self.input_folder, self.output_folder)
+            except Exception:
+                logging.exception(f"Unhandled error processing {path}")
+            finally:
+                with self.lock:
+                    self.in_flight.discard(str(path))
 
 
 def process_existing_documents(input_folder, output_folder):
@@ -454,14 +489,47 @@ def process_existing_documents(input_folder, output_folder):
 def run_watcher(input_folder, output_folder):
     """Run the folder watcher silently in background"""
 
-    # Process any existing documents first
-    count = process_existing_documents(input_folder, output_folder)
-
     # Set up folder watcher
     event_handler = DocumentHandler(input_folder, output_folder)
     observer = Observer()
     observer.schedule(event_handler, str(input_folder), recursive=False)
+
+    # Enqueue any pre-existing files (dropped while watcher was down)
+    try:
+        for fname in os.listdir(str(input_folder)):
+            full = os.path.join(str(input_folder), fname)
+            if (os.path.isfile(full)
+                    and fname.lower().endswith(('.doc', '.docx'))
+                    and not fname.startswith('~$')
+                    and not fname.startswith('.')):
+                logging.info(f"Found pre-existing file at startup: {fname}")
+                event_handler._enqueue(full)
+    except Exception:
+        logging.exception("Error scanning input folder at startup")
+
     observer.start()
+
+    # Periodic folder sweep — safety net for when FSEvents silently stops
+    # (e.g. after Mac sleep/wake). Re-enqueues any .doc/.docx in the input
+    # folder every 30s. _enqueue dedupes via in_flight set, and successfully
+    # processed files are moved to Trash, so this is safe and idempotent.
+    def _periodic_sweep():
+        while True:
+            try:
+                time.sleep(30)
+                for fname in os.listdir(str(input_folder)):
+                    full = os.path.join(str(input_folder), fname)
+                    if (os.path.isfile(full)
+                            and fname.lower().endswith(('.doc', '.docx'))
+                            and not fname.startswith('~$')
+                            and not fname.startswith('.')):
+                        event_handler._enqueue(full)
+            except Exception:
+                logging.exception("Periodic sweep error")
+
+    sweep_thread = threading.Thread(target=_periodic_sweep, daemon=True, name="periodic-sweep")
+    sweep_thread.start()
+    logging.info("Periodic sweep thread started (30s interval)")
 
     show_notification("Draft Watermark", "Running in background. Drop Word docs in input folder.")
 
@@ -475,24 +543,58 @@ def run_watcher(input_folder, output_folder):
     observer.join()
 
 
-def main():
+def main(headless=False):
     """Main entry point"""
+    logging.info(f"Draft Watermark starting (headless={headless})")
+
     # Check for LibreOffice
     if not get_libreoffice_path():
-        show_error(
-            "LibreOffice Required",
-            "Draft Watermark requires LibreOffice to convert documents.\n\n"
-            "Please install it from:\nhttps://www.libreoffice.org/download/"
-        )
+        logging.error("LibreOffice not found")
+        if not headless:
+            show_error(
+                "LibreOffice Required",
+                "Draft Watermark requires LibreOffice to convert documents.\n\n"
+                "Please install it from:\nhttps://www.libreoffice.org/download/"
+            )
         sys.exit(1)
 
     # Get or create folders
-    input_folder, output_folder = get_folders()
+    if headless:
+        # In headless mode, refuse to run first-run setup (would hang on dialog).
+        config = load_config()
+        if config is None:
+            logging.error("No config found and running headless; cannot launch setup dialogs. Exiting.")
+            sys.exit(1)
+        input_folder = config['input']
+        output_folder = config['output']
+        input_folder.mkdir(parents=True, exist_ok=True)
+        output_folder.mkdir(parents=True, exist_ok=True)
+    else:
+        input_folder, output_folder = get_folders()
+
+    logging.info(f"Input folder: {input_folder}")
+    logging.info(f"Output folder: {output_folder}")
 
     # Start watching
-    show_notification("Draft Watermark", "Watching for documents...")
-    run_watcher(input_folder, output_folder)
+    if not headless:
+        show_notification("Draft Watermark", "Watching for documents...")
+    try:
+        run_watcher(input_folder, output_folder)
+    except Exception:
+        logging.exception("run_watcher crashed")
+        raise
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--headless",
+        action="store_true",
+        help="Run watcher without GUI dialogs/notifications (for launchd)",
+    )
+    args = parser.parse_args()
+    try:
+        main(headless=args.headless)
+    except Exception:
+        logging.exception("Fatal error in main")
+        raise
